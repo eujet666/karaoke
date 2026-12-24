@@ -48,7 +48,7 @@ const base=location.pathname.replace(/\/+$/,'');
 let name='',tracks=[],picks=new Set(),closed=false,voted='',qkey='';
 const $=id=>document.getElementById(id);
 const CID=Math.random().toString(36).slice(2,12);
-const API='https://script.google.com/macros/s/AKfycby-f-lkwrynt0DGDAvrqG7oNOjZE0K4_3aP1hR5LcHJSytMa_iaYpCdmjvNbwLhkJPrvg/exec';   // dans docs/index.html : colle ici ton adresse /exec
+const API='';   // dans docs/index.html : colle ici ton adresse /exec
 const run=(f,...a)=>API
   ? fetch(API,{method:'POST',credentials:'omit',body:JSON.stringify({f:f,a:a})})
       .then(r=>r.json()).then(r=>{ if(r.e) throw new Error(r.e); return r.v; })
