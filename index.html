@@ -1,0 +1,222 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karaoké partagé</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#1c1d22;color:#eee}
+header{position:sticky;top:0;background:#26272e;padding:12px 14px;border-bottom:1px solid #3a3c46;z-index:2}
+h1{font-size:18px;margin:0 0 6px}
+input[type=text]{width:100%;box-sizing:border-box;padding:12px;font-size:16px;border-radius:8px;border:1px solid #555;background:#15161a;color:#eee}
+button{padding:12px 18px;font-size:16px;border:0;border-radius:8px;background:#5865f2;color:#fff}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:12px;padding:14px;border-bottom:1px solid #2e3038}
+li.on{background:#27304f}
+#msg{padding:12px 14px;color:#ffcc66}
+.pad{padding:14px}
+#vote{padding:14px;text-align:center}
+#vote .g{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:12px}
+#vote button{font-size:22px;padding:18px 0}
+.big{font-size:20px;margin:14px 0}
+</style></head><body>
+<header><h1>🎤 Karaoké partagé</h1><div id="top">Choisis ton prénom pour rejoindre.</div></header>
+<div id="msg"></div>
+<div id="join" class="pad"><p>Code PIN affiché sur l'ordinateur :</p>
+<input id="pin" type="text" maxlength="5" autocomplete="off" autocapitalize="none" placeholder="0000" style="text-align:center;font-size:24px;letter-spacing:8px">
+<p>Qui es-tu ?</p>
+<select id="who" style="width:100%;padding:12px;font-size:16px;border-radius:8px;background:#15161a;color:#eee"></select>
+<input id="newname" maxlength="20" hidden placeholder="Pas dans la liste ? Écris ton pseudo" style="box-sizing:border-box;width:100%;padding:12px;font-size:16px;margin-bottom:8px">
+<input id="age" type="number" min="3" max="99" placeholder="Ton âge" style="box-sizing:border-box;margin-top:8px;width:100%;padding:12px;font-size:16px;margin-bottom:8px">
+<p><button id="go">Rejoindre</button></p></div>
+<div id="live" hidden><div class="pad big" id="now">Le karaoké est lancé !</div>
+<div class="pad">
+<button onclick="react(0)">👏</button> <button onclick="react(1)">🔥</button> <button onclick="react(2)">😂</button> <button onclick="react(3)">❤️</button></div>
+<div id="prep" class="pad" hidden style="text-align:center"><div style="font-size:34px;font-weight:bold">Prépare-toi</div><div>T'es le prochain joueur</div></div>
+<div class="pad"><button onclick="love()">❤️ Coup de cœur pour cette chanson</button></div>
+<div id="chal" class="pad"></div>
+<div id="board" class="pad" style="white-space:pre-line"></div>
+<div id="host" class="pad" hidden><b>Télécommande de l'hôte</b><p>
+<button id="hgo" onclick="ctl('go')" hidden style="width:100%;font-size:22px"></button>
+<button onclick="ctl('toggle')">⏯ Pause / lecture</button> <button onclick="ctl('next')">⏩ Suivant</button>
+<button onclick="ctl('vol_down')">🔉 Volume −</button> <button onclick="ctl('vol_up')">🔊 Volume +</button></p></div><div id="vote" hidden></div>
+<div class="pad"><b>File d'attente</b><ul id="qlist"></ul>
+<p>Ajouter un titre (à ton nom) :</p><input id="q2" type="text" placeholder="🔍 Rechercher…"><ul id="list2"></ul></div></div>
+<div id="app" hidden>
+<div class="pad"><p id="count"></p><ul id="mine"></ul>
+<input id="q" type="text" placeholder="🔍 Rechercher un titre à ajouter…"></div>
+<ul id="list"></ul></div>
+<script>
+const base=location.pathname.replace(/\/+$/,'');
+let name='',tracks=[],picks=new Set(),closed=false,voted='',qkey='';
+const $=id=>document.getElementById(id);
+const CID=Math.random().toString(36).slice(2,12);
+const API='https://script.google.com/macros/s/AKfycby-f-lkwrynt0DGDAvrqG7oNOjZE0K4_3aP1hR5LcHJSytMa_iaYpCdmjvNbwLhkJPrvg/exec';   // dans docs/index.html : colle ici ton adresse /exec
+const run=(f,...a)=>API
+  ? fetch(API,{method:'POST',credentials:'omit',body:JSON.stringify({f:f,a:a})})
+      .then(r=>r.json()).then(r=>{ if(r.e) throw new Error(r.e); return r.v; })
+  : new Promise((ok,ko)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ko)[f](...a));
+async function call(path,body){
+  if(body&&token) body.token=token;
+  if(!body){ const v=await run('get',path.split('/').pop()); if(!v) throw new Error('Le PC ne répond pas'); return JSON.parse(v); }
+  const id=await run('send',path,JSON.stringify(body),CID);
+  for(let i=0;i<25;i++){
+    await new Promise(r=>setTimeout(r,800));
+    const v=await run('result',id);
+    if(v){ const r=JSON.parse(v); if(r.status>=400) throw new Error(r.data.error||r.status); return r.data; }
+  }
+  throw new Error('Le PC ne répond pas');
+}
+let players=[],passes=1,mine=[],assigned={},slots={mine:[],new:[]},token='';
+function lbl(id){ const t=tracks.find(x=>x.id===id); return t?t.label:'?'; }
+async function refreshAllowed(){
+  try{ slots=await call('/api/allowed',{name:name}); }catch(e){ slots={mine:[],new:[]}; }
+  render();
+}
+function okFor(i,n){ // le serveur calcule qui peut encore chanter (quota et équité pour tous les joueurs)
+  const l=(i===null)?slots.new:slots.mine[i]; return !l||l.includes(n);
+}
+function renderMine(){
+  $('count').textContent='Tes choix : '+mine.length+' / '+passes+' (chaque joueur chante '+passes+' titre(s))';
+  const ul=$('mine'); ul.textContent='';
+  mine.forEach((p,i)=>{
+    const li=document.createElement('li'); li.style.flexWrap='wrap';
+    const b=document.createElement('span'); b.textContent=lbl(p.id); b.style.flex='1 1 100%';
+    const sel=document.createElement('select'); sel.style.cssText='padding:8px;font-size:15px;background:#15161a;color:#eee;border-radius:6px';
+    (passes>players.length?[...players,'']:players).forEach(n=>{ const o=document.createElement('option'); o.value=n; o.textContent=n?'🎤 '+n+(n===name?' (moi)':''):'🎲 Au hasard'; if(n===p.singer) o.selected=true; if(n!==p.singer&&!okFor(i,n)) { o.disabled=true; o.textContent+=' — indisponible'; } sel.appendChild(o); });
+    sel.onchange=()=>{ p.singer=sel.value; savePicks(); };
+    const x=document.createElement('button'); x.textContent='✖'; x.onclick=()=>{ mine.splice(i,1); savePicks(); };
+    li.append(b,sel,x); ul.appendChild(li);
+  });
+}
+function render(){
+  renderMine();
+  const q=$('q').value.toLowerCase().trim(), ul=$('list');
+  ul.textContent='';
+  if(closed) return;
+  tracks.filter(t=>!q||t.label.toLowerCase().includes(q)).slice(0,60).forEach(t=>{
+    const on=mine.some(p=>p.id===t.id);
+    const li=document.createElement('li'); li.className=on?'on':'';
+    const a=document.createElement('span'); a.textContent=on?'✅':'＋';
+    const b=document.createElement('span'); b.textContent=t.label;
+    li.append(a,b); li.onclick=()=>add(t.id); ul.appendChild(li);
+  });
+}
+function add(id){
+  if(closed) return;
+  if(mine.some(p=>p.id===id)) return;
+  if(mine.length>=passes){ $('msg').textContent='Tu as déjà choisi '+passes+' titre(s) : retire-en un d\'abord.'; return; }
+  const free=[name,...players.filter(n=>n!==name),...(passes>players.length?['']:[])].find(n=>okFor(null,n));
+  if(free===undefined){ $('msg').textContent='Plus personne ne peut chanter ce titre (quota atteint ou choix déjà fait).'; return; }
+  mine.push({id:id,singer:free}); savePicks();
+}
+async function savePicks(){
+  render();
+  try{ const r=await call('/api/picks',{name:name,picks:mine}); assigned=r.assigned||assigned; $('msg').textContent=''; await refreshAllowed(); }
+  catch(e){
+    $('msg').textContent=(e.message&&isNaN(e.message))?e.message:'Connexion perdue, réessaie.';
+    try{ const r=await call('/api/join',{name:name,pin:$('pin').value}); token=r.token; mine=r.picks; assigned=r.assigned||{}; await refreshAllowed(); }catch(_){}
+  }
+}
+async function join(silent){
+  name=$('newname').value.trim()||$('who').value; if(!name) return;
+  if(!(+$('age').value>=3)){ $('msg').textContent='Indique ton âge avant de rejoindre.'; return; }
+  askNotif();
+  try{
+    const r=await call('/api/join',{name:name,pin:$('pin').value,age:+$('age').value});
+    token=r.token; $('host').hidden=!r.host; mine=r.picks; passes=r.passes; players=r.players; assigned=r.assigned||{};
+    try{ sessionStorage.setItem('kp_sess:'+base,JSON.stringify({name:name,pin:$('pin').value,age:$('age').value})); }catch(e){}
+    $('join').hidden=true; $('app').hidden=closed; $('top').textContent='Connecté : '+name;
+    $('msg').textContent=''; await refreshAllowed();
+  }catch(e){ token=''; if(!silent) $('msg').textContent=(e.message&&isNaN(e.message))?e.message:'Impossible de rejoindre.'; }
+}
+async function react(n){ try{ await call('/api/react',{name:name,emoji:n}); }catch(e){} }
+let chalKey='';
+function renderChal(o){
+  const mine=o && o.names.includes(name), key=mine?o.rid+':'+o.chosen:'';
+  if(key===chalKey) return;
+  chalKey=key; const box=$('chal'); box.textContent='';
+  if(!mine) return;
+  box.append('Avant ta chanson, choisis un défi :');
+  [...o.items,{text:'Sans défi',points:0}].forEach((c,i)=>{
+    const b=document.createElement('button'); b.style.display='block';
+    b.textContent=(o.chosen===i?'✅ ':'')+c.text+(c.points?' (+'+c.points+' pts)':'');
+    b.onclick=()=>call('/api/challenge',{name:name,rid:o.rid,choice:i}).catch(()=>{});
+    box.append(b);
+  });
+}
+function askNotif(){ try{ if(window.Notification && Notification.permission==='default') Notification.requestPermission(); }catch(e){} }
+document.addEventListener('click',askNotif,{once:true}); askNotif();
+let prepKey='';
+function renderPrep(p){
+  const on=p && p.names.includes(name); $('prep').hidden=!on;
+  if(!on || p.rid===prepKey) return;
+  prepKey=p.rid;
+  try{ navigator.vibrate([300,100,300]); }catch(e){}
+  try{ if(window.Notification && Notification.permission==='granted') new Notification('Prépare-toi',{body:"T'es le prochain joueur"}); }catch(e){}
+}
+async function love(){ try{ await call('/api/love',{name:name}); $('msg').textContent='❤️ Coup de cœur noté !'; }catch(e){} }
+function renderBoard(b){
+  renderPrep(b.prep);
+  renderChal(b.offer);
+  const r=b.ranking||[], i=r.findIndex(x=>x[0]===name), L=[];
+  if(i>=0) L.push('Ta place : '+(i+1)+'/'+r.length+' ('+r[i][1]+' pt)');
+  const notes=(b.notes||{})[name]; if(notes) L.push('Tes notes : '+notes.join(', '));
+  const nx=(b.next||{})[name]; if(nx) L.push('Ta prochaine chanson : '+nx);
+  if(r.length) L.push('', ...r.map((x,k)=>(k+1)+'. '+x[0]+' : '+x[1]+' pt'));
+  $('board').textContent=L.join('\n');
+}
+async function ctl(action){
+  try{ await call('/api/control',{name:name,action:action}); $('msg').textContent=''; }
+  catch(e){ $('msg').textContent='Commande refusée : reconnecte-toi avec le code hôte.'; }
+}
+async function sendVote(rid,n){
+  try{ await call('/api/vote',{name:name,round:rid,score:n}); voted=rid; $('vote').innerHTML='<div class="big">✅ Vote envoyé : '+n+' / 10</div>'; }
+  catch(e){ $('msg').textContent='Vote refusé, réessaie.'; }
+}
+function showVote(v){
+  const box=$('vote'); if(!v||!name||!v.voters.includes(name)){ box.hidden=true; return; }
+  box.hidden=false; if(voted===v.id) return;
+  box.innerHTML='<div class="big">Note <b></b> :</div><div class="g"></div>';
+  box.querySelector('b').textContent=v.label;
+  const g=box.querySelector('.g');
+  for(let n=1;n<=10;n++){ const b=document.createElement('button'); b.textContent=n; b.onclick=()=>sendVote(v.id,n); g.appendChild(b); }
+}
+function renderQueue(q){
+  const k=JSON.stringify(q); if(k===qkey) return; qkey=k;
+  const ul=$('qlist'); ul.textContent='';
+  if(!q.length){ const li=document.createElement('li'); li.textContent='(vide)'; ul.appendChild(li); }
+  q.forEach(e=>{ const li=document.createElement('li'); li.textContent=e.label+(e.singer?'  →  '+e.singer:''); ul.appendChild(li); });
+}
+function renderAdd(){
+  const q=$('q2').value.toLowerCase().trim(), ul=$('list2'); ul.textContent='';
+  if(q.length<2) return;
+  tracks.filter(t=>t.label.toLowerCase().includes(q)).slice(0,30).forEach(t=>{
+    const li=document.createElement('li'); li.textContent='＋ '+t.label;
+    li.onclick=async()=>{ try{ await call('/api/queue',{name:name,id:t.id}); $('msg').textContent='Ajouté à la file ✅'; }catch(e){ $('msg').textContent='Refusé (3 titres en attente au maximum).'; } };
+    ul.appendChild(li); });
+}
+async function poll(){
+  try{
+    const s=await call('/api/state');
+    if(!s.closed && name && s.assigned){ if(JSON.stringify(s.assigned)!==JSON.stringify(assigned)){ assigned=s.assigned; refreshAllowed(); } }
+    if(s.closed){
+      closed=true; $('app').hidden=true; $('join').hidden=!!token; $('live').hidden=false;
+      if(token) $('msg').textContent='';
+      $('now').textContent=s.now||'Le karaoké est lancé !';
+      showVote(s.vote); renderQueue(s.queue||[]); renderBoard(s.board||{}); $('newname').hidden=!s.closed;
+    (s.players||[]).filter(n=>!players.includes(n)).forEach(n=>{ players.push(n);
+      const o=document.createElement('option'); o.value=o.textContent=n; $('who').append(o); }); $('hgo').hidden=!s.wait; $('hgo').style.display=s.wait?'block':'none'; $('hgo').textContent=s.wait==='next'?'➡ Continuer':'▶ Lancer la musique';
+    }
+  }catch(e){}
+}
+async function init(){
+  
+  try{ const pl=await call('/api/players'); players=pl.players; passes=pl.passes;
+    $('who').innerHTML=''; players.forEach(n=>{ const o=document.createElement('option'); o.value=n; o.textContent=n; $('who').appendChild(o); });
+    try{ const k=localStorage.getItem('kp_name'); if(k&&players.includes(k)) $('who').value=k; }catch(e){}
+    tracks=await call('/api/tracks'); }catch(e){ $('msg').textContent='Impossible de charger la liste.'; }
+  await poll();
+  try{ const sv=JSON.parse(sessionStorage.getItem('kp_sess:'+base)||'null');   // page rechargée : on se reconnecte
+       if(sv){ $('who').value=sv.name; if(!players.includes(sv.name)) $('newname').value=sv.name; $('pin').value=sv.pin; $('age').value=sv.age||''; await join(true); } }catch(e){}
+  setInterval(poll,4000);
+}
+$('go').onclick=()=>{ try{localStorage.setItem('kp_name',$('who').value);}catch(e){} join(false); }; $('q').oninput=render; $('q2').oninput=renderAdd; init();
+</script></body></html>
