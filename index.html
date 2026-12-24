@@ -48,7 +48,8 @@ const base=location.pathname.replace(/\/+$/,'');
 let name='',tracks=[],picks=new Set(),closed=false,voted='',qkey='';
 const $=id=>document.getElementById(id);
 const CID=Math.random().toString(36).slice(2,12);
-const API='';   // dans docs/index.html : colle ici ton adresse /exec
+const h=decodeURIComponent(location.hash.slice(1));   // adresse /exec fournie par le QR code
+const API=h.startsWith('https://script.google.com/')?h:'';
 const run=(f,...a)=>API
   ? fetch(API,{method:'POST',credentials:'omit',body:JSON.stringify({f:f,a:a})})
       .then(r=>r.json()).then(r=>{ if(r.e) throw new Error(r.e); return r.v; })
